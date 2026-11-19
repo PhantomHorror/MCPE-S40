@@ -21,8 +21,11 @@ const uint16_t TEX_TERRAIN[256 * 256] = {0}, TEX_ITEMS[256 * 256] = {0}, TEX_ICO
 const unsigned TEX_TERRAIN_w = 256, TEX_TERRAIN_h = 256, TEX_ITEMS_w = 256, TEX_ITEMS_h = 256,
                TEX_ICONS_w = 256, TEX_ICONS_h = 48, TEX_PART_w = 256, TEX_PART_h = 256,
                TEX_CLOUD_w = 64, TEX_CLOUD_h = 64;
-const uint8_t FONT_MASK[256][8] = {['P'] = {0xf0, 0x88, 0x88, 0xf0, 0x80, 0x80, 0x80, 0x00}};
-const uint8_t FONT_W[256] = {4};
+const uint8_t FONT_MASK[256][8] = {
+        ['P'] = {0xf0, 0x88, 0x88, 0xf0, 0x80, 0x80, 0x80, 0x00},
+        ['4'] = {0x80, 0x80, 0x80, 0x80, 0x00, 0x80, 0x80, 0x00},
+        ['2'] = {0x80, 0x80, 0x00, 0x80, 0x80, 0x80, 0x00, 0x00}};
+const uint8_t FONT_W[256] = {[0] = 4, ['4'] = 4, ['2'] = 4};
 const SndDef SOUNDS[] = {{"click", 0, 0}};
 const unsigned SOUND_COUNT = 1;
 static void check_presentation(void) {
@@ -178,15 +181,258 @@ static void check_view_through_wall(void) {
     vid_set_width(180);
 }
 
+static void setup_flat_world(int min_x, int max_x, int min_z, int max_z) {
+    world_reset();
+    for (int z = min_z; z <= max_z; z++)
+        for (int x = min_x; x <= max_x; x++)
+            wset_raw(x, 63, z, STONE, 0);
+    L.spawnX = L.spawnZ = 128;
+    world_relight_all();
+    player_init(0);
+    P->x = P->ox = FX(128.5);
+    P->y = P->oy = FX(64);
+    P->z = P->oz = FX(128.5);
+    P->onground = 1;
+    P->vx = P->vy = P->vz = 0;
+    g_peaceful = 0;
+    memset(&g_input, 0, sizeof(g_input));
+}
+
+static int count_white_pixels(void) {
+    int count = 0;
+    for (int i = 0; i < RW * RH; i++)
+        count += FB[i] == 0xFFFF;
+    return count;
+}
+
+static void check_inventory_count_render(void) {
+    world_reset();
+    player_init(0);
+    inv[0] = (Slot){STONE, 42, 0};
+    ui_open(SCR_INV);
+    vid_clear(0);
+    ui_render();
+    int with_count = count_white_pixels();
+    inv[0].count = 1;
+    vid_clear(0);
+    ui_render();
+    int without_count = count_white_pixels();
+    assert(with_count > without_count);
+    ui_open(SCR_NONE);
+}
+
+static void check_creative_catalog(void) {
+    assert(creative_item_count() == 103);
+    int id = -1, aux = -1;
+    assert(creative_item_at(0, &id, &aux) && id == COBBLE && aux == 0);
+    assert(creative_item_at(2, &id, &aux) && id == STONEBRICK && aux == 1);
+    assert(creative_item_at(103, &id, &aux) == 0);
+    for (int i = 0; i < creative_item_count(); i++) {
+        assert(creative_item_at(i, &id, &aux));
+        assert(id > 0 && id < ITEM_N && aux >= 0 && aux <= 15);
+        if (!(id < 256 ? T_exists[id] : I_exists[id])) {
+            fprintf(stderr, "creative catalog entry %d has unregistered native id %d aux %d\n", i, id,
+                    aux);
+            assert(0);
+        }
+    }
+    int has_wool_7 = 0, has_log_2 = 0, has_sandstone_2 = 0;
+    for (int i = 0; i < creative_item_count(); i++) {
+        creative_item_at(i, &id, &aux);
+        has_wool_7 |= id == WOOL && aux == 7;
+        has_log_2 |= id == LOG && aux == 2;
+        has_sandstone_2 |= id == SANDSTONE && aux == 2;
+    }
+    assert(has_wool_7 && has_log_2 && has_sandstone_2);
+    assert(I_exists[362] && I_place[362] == MELONSTEM && item_icon(362, 0) == 62);
+
+    player_init(1);
+    const int defaults[] = {STONE, COBBLE, BRICK, TORCH, DIRT, PLANK};
+    for (int i = 0; i < HOT_N - 1; i++) {
+        assert(hotlink[i] == i);
+        assert(inv[i].id == defaults[i] && inv[i].count == 1);
+    }
+    inv_select_creative(SANDSTONE, 2);
+    assert(hotsel == 0 && inv[hotlink[0]].id == SANDSTONE && inv[hotlink[0]].aux == 2);
+    inv_select_creative(WOOL, 7);
+    assert(hotsel == 0 && inv[hotlink[0]].id == WOOL && inv[hotlink[0]].aux == 7);
+    int wool_7_slots = 0;
+    for (int i = 0; i < HOT_N - 1; i++)
+        wool_7_slots += inv[hotlink[i]].id == WOOL && inv[hotlink[i]].aux == 7;
+    assert(wool_7_slots == 1);
+
+    /* The UI must expose every row, keep the last entry visible, and route its
+     * selection into the same first-slot creative hotbar operation. */
+    player_init(1);
+    ui_open(SCR_INV);
+    for (int i = 0; i < 11; i++)
+        ui_key('8', S40_KEY_DOWN);
+    for (int i = 0; i < 3; i++)
+        ui_key('6', S40_KEY_DOWN);
+    ui_key(S40_KEYCODE_SELECT, S40_KEY_DOWN);
+    assert(g_screen == SCR_INV && inv[hotlink[0]].id == 323 && inv[hotlink[0]].aux == 0);
+    ui_open(SCR_NONE);
+}
+
+static void check_hostile_ai(void) {
+    setup_flat_world(96, 160, 96, 160);
+    Ent* mob = ent_spawn(E_ZOMBIE, FX(122.5), FX(64), FX(128.5));
+    assert(mob);
+    mob->yaw = 0;
+    mob->onground = 1;
+    fx old_x = mob->x;
+    ents_tick();
+    assert(mob->target && mob->x > old_x); /* target is due +X; no perpendicular flee */
+
+    /* A hit establishes retaliation even outside the ordinary 16-block aggro
+     * radius. Clear the deliberate knockback to isolate the next AI decision. */
+    setup_flat_world(96, 160, 96, 160);
+    mob = ent_spawn(E_ZOMBIE, FX(110.5), FX(64), FX(128.5));
+    assert(mob);
+    mob->onground = 1;
+    ent_hurt(mob, 2, P);
+    assert(mob->target == 1);
+    mob->vx = mob->vy = mob->vz = 0;
+    old_x = mob->x;
+    ents_tick();
+    assert(mob->x > old_x);
+
+    setup_flat_world(96, 160, 96, 160);
+    mob = ent_spawn(E_ZOMBIE, FX(129.5), FX(64), FX(128.5));
+    assert(mob);
+    mob->onground = 1;
+    ents_tick();
+    assert(g_health == 16 && mob->attack_time > 0);
+
+    /* Skeleton arrows spawn inside their shooter; they must not immediately
+     * collide with and damage the skeleton that fired them. */
+    setup_flat_world(96, 160, 96, 160);
+    mob = ent_spawn(E_SKELETON, FX(130.5), FX(64), FX(128.5));
+    assert(mob);
+    mob->onground = 1;
+    ents_tick();
+    assert(mob->hp == 10);
+}
+
+static void check_creative_flight_sneak(void) {
+    setup_flat_world(120, 136, 120, 136);
+    player_init(1);
+    P->x = P->ox = FX(128.5);
+    P->y = P->oy = FX(80);
+    P->z = P->oz = FX(128.5);
+    P->onground = 0;
+    P->yaw = 0;
+    g_flying = 1;
+    g_sneak = 1;
+    g_input.held = 1u << A_FWD;
+    player_tick();
+    assert(!g_sneak);
+    assert(P->z > FX(128.52)); /* full flight acceleration, not sneak-scaled */
+}
+
+static void check_water_detection_and_exit(void) {
+    setup_flat_world(120, 136, 120, 136);
+    wset_raw(129, 64, 128, WATER, 0);
+    world_relight_all();
+    player_init(0);
+    P->x = P->ox = FX(128.9); /* center sample would miss water at x=129 */
+    P->y = P->oy = FX(64.5);
+    P->z = P->oz = FX(128.5);
+    player_tick();
+    assert(P->inwater);
+
+    setup_flat_world(120, 136, 120, 136);
+    wset_raw(128, 64, 129, WATER, 0);
+    for (int y = 64; y < 68; y++)
+        wset_raw(128, y, 130, STONE, 0);
+    world_relight_all();
+    player_init(0);
+    P->x = P->ox = FX(128.5);
+    P->y = P->oy = FX(64.5);
+    P->z = P->oz = FX(129.6);
+    P->onground = 0;
+    P->vz = FX(0.3);
+    g_input.held = 1u << A_FWD;
+    player_tick();
+    assert(P->inwater && P->horizontal_collision);
+    assert(P->vy == FX(0.3)); /* swim-up impulse when the raised box is clear */
+}
+
+static int count_depth_pixels(void) {
+    int count = 0;
+    for (int i = 0; i < RW * RH; i++)
+        count += ZB[i] != 0xFFFF;
+    return count;
+}
+
+static void check_mob_models_render(void) {
+    setup_flat_world(116, 142, 116, 148);
+    P->yaw = 0;
+    P->pitch = FX(8);
+    for (int frame = 0; frame < 48; frame++)
+        ren_frame();
+    int before = count_depth_pixels();
+    const int types[] = {E_PIG, E_COW, E_SHEEP, E_CHICKEN, E_SPIDER,
+                         E_CREEPER, E_ZOMBIE, E_SKELETON, E_PIGZOMBIE};
+    const int xs[] = {124, 126, 128, 130, 132, 124, 127, 130, 133};
+    const int zs[] = {129, 129, 129, 129, 129, 137, 137, 137, 137};
+    for (unsigned i = 0; i < sizeof(types) / sizeof(*types); i++) {
+        Ent* e = ent_spawn(types[i], FXI(xs[i]) + FX(0.5), FX(64), FXI(zs[i]) + FX(0.5));
+        assert(e);
+        e->yaw = e->oyaw = 0;
+        e->walk = FX(1.4);
+        e->walkO = FX(1.2);
+        e->walkSpeed = e->walkSpeedO = FX(0.8);
+        e->age = 7;
+    }
+    ren_frame();
+    assert(count_depth_pixels() > before);
+}
+
+static void check_incremental_relighting(void) {
+    world_reset();
+    wset_raw(128, 64, 128, TORCH, 0);
+    wset_raw(134, 64, 128, TORCH, 0);
+    world_relight_all();
+    assert(wblk(129, 64, 128) > 0);
+    wset(128, 64, 128, AIR, 0);
+    assert(wblk(129, 64, 128) > 0); /* the indexed second lamp remains active */
+    wset(134, 64, 128, AIR, 0);
+    assert(wblk(129, 64, 128) == 0);
+
+    /* Bulk section replacement after relighting must replace the index too. */
+    uint8_t section[1024] = {0};
+    section[0] = TORCH; /* section for x=128, y=64, z=128 */
+    int s = (((128 >> 4) | ((128 >> 4) << 4)) << 5) | (64 >> 2);
+    world_set_section(&L.blocks, s, section);
+    world_relight_at(128, 64, 128);
+    assert(wblk(129, 64, 128) > 0);
+    wset(128, 64, 128, AIR, 0);
+    assert(wblk(129, 64, 128) == 0);
+
+    /* An ordinary post-relight block placement/removal updates the index once. */
+    wset(132, 64, 128, TORCH, 0);
+    assert(wblk(133, 64, 128) > 0);
+    wset(132, 64, 128, AIR, 0);
+    assert(wblk(133, 64, 128) == 0);
+}
+
 int main(void) {
     fx_init();
     tiles_init();
     vid_init();
     check_presentation();
     check_menu_input();
+    check_inventory_count_render();
     check_qwerty_device();
+    check_creative_catalog();
+    check_hostile_ai();
+    check_creative_flight_sneak();
+    check_water_detection_and_exit();
+    check_incremental_relighting();
     check_mining();
     check_render_and_lighting();
+    check_mob_models_render();
     check_auto_jump(1, 1, 0);
     check_auto_jump(2, 1, 0);
     check_auto_jump(1, 1, 1);

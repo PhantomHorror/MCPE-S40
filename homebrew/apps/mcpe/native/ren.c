@@ -897,25 +897,12 @@ static void draw_face(const Face* f) {
     waterpass = 0;
 }
 /* ---- entity box rendering (mobs) ---- */
-static void mob_box(fx cx, fx cy, fx cz, fx yaw, fx w, fx h, fx d, fx ox, fx oy, fx oz,
-                    const uint16_t* tex, int u, int v, int bw, int bh, int bd, int b) {
-    /* box centered at (cx+ox,cy+oy,cz+oz) rotated by yaw; uv standard MC unwrap */
-    fx sy = fsin(yaw), cy2 = fcos(yaw);
-    fx corners[8][3];
-    fx x0 = ox - w / 2, x1 = ox + w / 2, y0 = oy, y1 = oy + h, z0 = oz - d / 2, z1 = oz + d / 2;
-    int idx = 0;
-    for (int i = 0; i < 8; i++) {
-        fx lx = (i & 1) ? x1 : x0, ly = (i & 2) ? y1 : y0, lz = (i & 4) ? z1 : z0;
-        fx rx = fmul(lx, cy2) + fmul(lz, sy), rz = -fmul(lx, sy) + fmul(lz, cy2);
-        corners[idx][0] = cx + rx;
-        corners[idx][1] = cy + ly;
-        corners[idx][2] = cz + rz;
-        idx++;
-    }
+static void mob_draw_corners(fx corners[8][3], const uint16_t* tex, int u, int v,
+                             int bw, int bh, int bd, int b) {
     /* faces: indices into corners (bit0=x,bit1=y,bit2=z) */
     static const int faces[6][4] = {{0, 2, 6, 4}, {1, 5, 7, 3}, {0, 1, 3, 2},
                                     {4, 6, 7, 5}, {0, 4, 5, 1}, {2, 3, 7, 6}};
-    /* uv layout: top(u+d,v), bottom(u+d+w,v), sides row v+d */
+    /* Standard ModelPart box unwrap: top/bottom and four side strips. */
     int uvrect[6][4] = {{u, v + bd, u + bd, v + bd + bh},
                         {u + bd + bw, v + bd, u + 2 * bd + bw, v + bd + bh},
                         {u + bd, v + bd, u + bd + bw, v + bd + bh},
@@ -957,6 +944,51 @@ static void mob_box(fx cx, fx cy, fx cz, fx yaw, fx w, fx h, fx d, fx ox, fx oy,
         polygon(pv, 4, 0);
     }
 }
+static void mob_box(fx cx, fx cy, fx cz, fx yaw, fx w, fx h, fx d, fx ox, fx oy, fx oz,
+                    const uint16_t* tex, int u, int v, int bw, int bh, int bd, int b) {
+    /* Simple box around a world-space pivot (used by arrows and primed TNT). */
+    fx sy = fsin(yaw), cy2 = fcos(yaw);
+    fx corners[8][3];
+    fx x0 = ox - w / 2, x1 = ox + w / 2, y0 = oy, y1 = oy + h, z0 = oz - d / 2, z1 = oz + d / 2;
+    for (int i = 0; i < 8; i++) {
+        fx lx = (i & 1) ? x1 : x0, ly = (i & 2) ? y1 : y0, lz = (i & 4) ? z1 : z0;
+        fx rx = fmul(lx, cy2) + fmul(lz, sy), rz = -fmul(lx, sy) + fmul(lz, cy2);
+        corners[i][0] = cx + rx;
+        corners[i][1] = cy + ly;
+        corners[i][2] = cz + rz;
+    }
+    mob_draw_corners(corners, tex, u, v, bw, bh, bd, b);
+}
+
+/* Draw one articulated ModelPart box. Coordinates, pivots and UVs match the
+ * 64x32 Java ME mob models: 16 model pixels per world block, feet at y=24.
+ * The part rotations run through the same fixed-point trig tables as movement. */
+static void mob_part(fx x, fx y, fx z, fx yaw, const uint16_t* tex, int b,
+                     int px, int py, int pz, int bx, int by, int bz,
+                     int w, int h, int d, int u, int v, fx rx, fx ry, fx rz) {
+    fx sx = fsin(rx), cx = fcos(rx), sy = fsin(ry), cy = fcos(ry), sz = fsin(rz), cz = fcos(rz);
+    fx syaw = fsin(yaw), cyaw = fcos(yaw);
+    fx corners[8][3];
+    for (int i = 0; i < 8; i++) {
+        fx lx = FXI(bx + ((i & 1) ? w : 0)) / 16;
+        fx ly = -FXI(by + ((i & 2) ? h : 0)) / 16;
+        fx lz = FXI(bz + ((i & 4) ? d : 0)) / 16;
+        /* Model.render: Rz(-rz) * Ry(-ry) * Rx(-rx), in Y-up space. */
+        fx y1 = fmul(ly, cx) + fmul(lz, sx);
+        fx z1 = -fmul(ly, sx) + fmul(lz, cx);
+        fx x2 = fmul(lx, cy) - fmul(z1, sy);
+        fx z2 = fmul(lx, sy) + fmul(z1, cy);
+        fx x3 = fmul(x2, cz) + fmul(y1, sz);
+        fx y3 = -fmul(x2, sz) + fmul(y1, cz);
+        fx local_x = FXI(px) / 16 + x3;
+        fx local_y = FXI(24 - py) / 16 + y3;
+        fx local_z = FXI(pz) / 16 + z2;
+        corners[i][0] = x + fmul(local_x, cyaw) + fmul(local_z, syaw);
+        corners[i][1] = y + local_y;
+        corners[i][2] = z - fmul(local_x, syaw) + fmul(local_z, cyaw);
+    }
+    mob_draw_corners(corners, tex, u, v, w, h, d, b);
+}
 static const uint16_t* mob_tex(int type) {
     switch (type) {
         case E_PIG:
@@ -983,42 +1015,98 @@ static const uint16_t* mob_tex(int type) {
 static void draw_mob(Ent* e) {
     fx x = e->ox + fmul(e->x - e->ox, FX(0.5)), y = e->oy + fmul(e->y - e->oy, FX(0.5)),
        z = e->oz + fmul(e->z - e->oz, FX(0.5));
-    int b = BR[wlight(FXINT(x), FXINT(y + FX(1)), FXINT(z))];
+    int b = BR[wlight(FXINT(x), FXINT(y + fmul(e->bh, FX(0.5))), FXINT(z))];
     const uint16_t* tex = mob_tex(e->type);
-    fx yaw = e->yaw;
-    /* simplified: head + body + 4 legs as boxes, MC pixel units /16 */
-    fx s = FX(1) / 16;
-    if (e->type == E_PIG || e->type == E_COW || e->type == E_SHEEP) {
-        mob_box(x, y + FX(0.5), z, yaw, 8 * s, 8 * s, 12 * s, 0, 0, 0, tex, 28, 8, 8, 8, 12,
-                b); /* body */
-        mob_box(x, y + FX(0.6), z, yaw, 8 * s, 8 * s, 8 * s, fmul(FX(0.6), fcos(yaw)), 0,
-                -fmul(FX(0.6), fsin(yaw)), tex, 0, 0, 8, 8, 8, b);
-        for (int l = 0; l < 4; l++) {
-            fx lx = (l & 1 ? 3 : -3) * s, lz = (l < 2 ? 4 : -4) * s;
-            mob_box(x, y, z, yaw, 4 * s, 6 * s, 4 * s, lx, 0, lz, tex, 0, 16, 4, 6, 4, b);
-        }
+    fx dyaw = e->yaw - e->oyaw;
+    if (dyaw > FX(180))
+        dyaw -= FX(360);
+    else if (dyaw < FX(-180))
+        dyaw += FX(360);
+    fx yaw = e->oyaw + fmul(dyaw, FX(0.5));
+    fx model_yaw = FX(180) - yaw;
+    fx walk = e->walkO + fmul(e->walk - e->walkO, FX(0.5));
+    fx walk_speed = e->walkSpeedO + fmul(e->walkSpeed - e->walkSpeedO, FX(0.5));
+    /* Java Model uses cos(walk * 0.6662) and a 1.4-radian limb swing. */
+    fx phase = fmul(walk, FX(38.164));
+    fx swing = fmul(fcos(phase), fmul(FX(1.4), walk_speed));
+    fx neg_swing = -swing;
+    const fx zero = 0;
+
+    if (e->type == E_PIG) {
+        mob_part(x, y, z, model_yaw, tex, b, 0, 12, -6, -4, -4, -8, 8, 8, 8, 0, 0, zero, zero, zero);
+        mob_part(x, y, z, model_yaw, tex, b, 0, 12, -6, -2, 0, -9, 4, 3, 1, 16, 16, zero, zero, zero);
+        mob_part(x, y, z, model_yaw, tex, b, 0, 11, 2, -5, -10, -7, 10, 16, 8, 28, 8, FX(90), zero, zero);
+        mob_part(x, y, z, model_yaw, tex, b, -3, 18, 7, -2, 0, -2, 4, 6, 4, 0, 16, swing, zero, zero);
+        mob_part(x, y, z, model_yaw, tex, b, 3, 18, 7, -2, 0, -2, 4, 6, 4, 0, 16, neg_swing, zero, zero);
+        mob_part(x, y, z, model_yaw, tex, b, -3, 18, -5, -2, 0, -2, 4, 6, 4, 0, 16, neg_swing, zero, zero);
+        mob_part(x, y, z, model_yaw, tex, b, 3, 18, -5, -2, 0, -2, 4, 6, 4, 0, 16, swing, zero, zero);
+    } else if (e->type == E_COW) {
+        mob_part(x, y, z, model_yaw, tex, b, 0, 4, -8, -4, -4, -6, 8, 8, 6, 0, 0, zero, zero, zero);
+        mob_part(x, y, z, model_yaw, tex, b, 0, 4, -8, -5, -5, -4, 1, 3, 1, 22, 0, zero, zero, zero);
+        mob_part(x, y, z, model_yaw, tex, b, 0, 4, -8, 4, -5, -4, 1, 3, 1, 22, 0, zero, zero, zero);
+        mob_part(x, y, z, model_yaw, tex, b, 0, 5, 2, -6, -10, -7, 12, 18, 10, 18, 4, FX(90), zero, zero);
+        mob_part(x, y, z, model_yaw, tex, b, 0, 5, 2, -2, 2, -8, 4, 6, 1, 52, 0, FX(90), zero, zero);
+        mob_part(x, y, z, model_yaw, tex, b, -4, 12, 7, -2, 0, -2, 4, 12, 4, 0, 16, swing, zero, zero);
+        mob_part(x, y, z, model_yaw, tex, b, 4, 12, 7, -2, 0, -2, 4, 12, 4, 0, 16, neg_swing, zero, zero);
+        mob_part(x, y, z, model_yaw, tex, b, -4, 12, -6, -2, 0, -2, 4, 12, 4, 0, 16, neg_swing, zero, zero);
+        mob_part(x, y, z, model_yaw, tex, b, 4, 12, -6, -2, 0, -2, 4, 12, 4, 0, 16, swing, zero, zero);
+    } else if (e->type == E_SHEEP) {
+        mob_part(x, y, z, model_yaw, tex, b, 0, 6, -8, -3, -4, -6, 6, 6, 8, 0, 0, zero, zero, zero);
+        mob_part(x, y, z, model_yaw, tex, b, 0, 5, 2, -4, -10, -7, 8, 16, 6, 28, 8, FX(90), zero, zero);
+        mob_part(x, y, z, model_yaw, tex, b, -3, 12, 7, -2, 0, -2, 4, 12, 4, 0, 16, swing, zero, zero);
+        mob_part(x, y, z, model_yaw, tex, b, 3, 12, 7, -2, 0, -2, 4, 12, 4, 0, 16, neg_swing, zero, zero);
+        mob_part(x, y, z, model_yaw, tex, b, -3, 12, -5, -2, 0, -2, 4, 12, 4, 0, 16, neg_swing, zero, zero);
+        mob_part(x, y, z, model_yaw, tex, b, 3, 12, -5, -2, 0, -2, 4, 12, 4, 0, 16, swing, zero, zero);
     } else if (e->type == E_CHICKEN) {
-        mob_box(x, y + FX(0.3), z, yaw, 6 * s, 6 * s, 6 * s, 0, 0, 0, tex, 0, 9, 6, 6, 6, b);
-        mob_box(x, y + FX(0.5), z, yaw, 4 * s, 6 * s, 3 * s, 0, 0, -3 * s, tex, 0, 0, 4, 6, 3, b);
+        fx wing = 0;
+        if (!e->onground)
+            wing = fmul(FX(45), FX(1) + fsin(FXI((e->age % 20) * 18))) / 2;
+        mob_part(x, y, z, model_yaw, tex, b, 0, 15, -4, -2, -6, -2, 4, 6, 3, 0, 0, zero, zero, zero);
+        mob_part(x, y, z, model_yaw, tex, b, 0, 15, -4, -2, -4, -4, 4, 2, 2, 14, 0, zero, zero, zero);
+        mob_part(x, y, z, model_yaw, tex, b, 0, 15, -4, -1, -2, -3, 2, 2, 2, 14, 4, zero, zero, zero);
+        mob_part(x, y, z, model_yaw, tex, b, 0, 16, 0, -3, -4, -3, 6, 8, 6, 0, 9, FX(90), zero, zero);
+        mob_part(x, y, z, model_yaw, tex, b, -2, 19, 1, -1, 0, -3, 3, 5, 3, 26, 0, swing, zero, zero);
+        mob_part(x, y, z, model_yaw, tex, b, 1, 19, 1, -1, 0, -3, 3, 5, 3, 26, 0, neg_swing, zero, zero);
+        mob_part(x, y, z, model_yaw, tex, b, -4, 13, 0, 0, 0, -3, 1, 4, 6, 24, 13, zero, zero, wing);
+        mob_part(x, y, z, model_yaw, tex, b, 4, 13, 0, -1, 0, -3, 1, 4, 6, 24, 13, zero, zero, -wing);
     } else if (e->type == E_CREEPER) {
-        mob_box(x, y + FX(0.4), z, yaw, 8 * s, 12 * s, 4 * s, 0, 0, 0, tex, 16, 16, 8, 12, 4, b);
-        mob_box(x, y + FX(1.1), z, yaw, 8 * s, 8 * s, 8 * s, 0, 0, 0, tex, 0, 0, 8, 8, 8, b);
-        for (int l = 0; l < 4; l++)
-            mob_box(x, y, z, yaw, 4 * s, 6 * s, 4 * s, (l & 1 ? 2 : -2) * s, 0,
-                    (l < 2 ? 2 : -2) * s, tex, 0, 16, 4, 6, 4, b);
+        mob_part(x, y, z, model_yaw, tex, b, 0, 4, 0, -4, -8, -4, 8, 8, 8, 0, 0, zero, zero, zero);
+        mob_part(x, y, z, model_yaw, tex, b, 0, 4, 0, -4, 0, -2, 8, 12, 4, 16, 16, zero, zero, zero);
+        mob_part(x, y, z, model_yaw, tex, b, -2, 16, 4, -2, 0, -2, 4, 6, 4, 0, 16, swing, zero, zero);
+        mob_part(x, y, z, model_yaw, tex, b, 2, 16, 4, -2, 0, -2, 4, 6, 4, 0, 16, neg_swing, zero, zero);
+        mob_part(x, y, z, model_yaw, tex, b, -2, 16, -4, -2, 0, -2, 4, 6, 4, 0, 16, neg_swing, zero, zero);
+        mob_part(x, y, z, model_yaw, tex, b, 2, 16, -4, -2, 0, -2, 4, 6, 4, 0, 16, swing, zero, zero);
     } else if (e->type == E_SPIDER) {
-        mob_box(x, y + FX(0.4), z, yaw, 10 * s, 8 * s, 12 * s, 0, 0, 2 * s, tex, 0, 12, 10, 8, 12,
-                b);
-        mob_box(x, y + FX(0.4), z, yaw, 6 * s, 6 * s, 6 * s, 0, 0, -4 * s, tex, 0, 0, 6, 6, 6, b);
-    } else { /* humanoid zombie/skeleton/pigzombie */
-        mob_box(x, y + FX(0.75), z, yaw, 8 * s, 12 * s, 4 * s, 0, 0, 0, tex, 16, 16, 8, 12, 4, b);
-        mob_box(x, y + FX(1.5), z, yaw, 8 * s, 8 * s, 8 * s, 0, 0, 0, tex, 0, 0, 8, 8, 8, b);
-        mob_box(x, y, z, yaw, 4 * s, 12 * s, 4 * s, -2 * s, 0, 0, tex, 0, 16, 4, 12, 4, b);
-        mob_box(x, y, z, yaw, 4 * s, 12 * s, 4 * s, 2 * s, 0, 0, tex, 0, 16, 4, 12, 4, b);
-        mob_box(x, y + FX(0.75), z, yaw, 4 * s, 12 * s, 4 * s, -6 * s, 0, 0, tex, 40, 16, 4, 12, 4,
-                b);
-        mob_box(x, y + FX(0.75), z, yaw, 4 * s, 12 * s, 4 * s, 6 * s, 0, 0, tex, 40, 16, 4, 12, 4,
-                b);
+        mob_part(x, y, z, model_yaw, tex, b, 0, 15, -3, -4, -4, -8, 8, 8, 8, 32, 4, zero, zero, zero);
+        mob_part(x, y, z, model_yaw, tex, b, 0, 15, 0, -3, -3, -3, 6, 6, 6, 0, 0, zero, zero, zero);
+        mob_part(x, y, z, model_yaw, tex, b, 0, 15, 9, -5, -4, -6, 10, 8, 12, 0, 12, zero, zero, zero);
+        for (int i = 0; i < 8; i++) {
+            int left = (i & 1) == 0, row = i >> 1;
+            fx spread = FXI(row == 0 ? -45 : (row == 1 ? -15 : (row == 2 ? 15 : 45)));
+            fx phase_leg = fmul(walk, FX(76.328)) + FXI(row * 90 + (left ? 0 : 180));
+            fx wiggle = fmul(fcos(phase_leg), fmul(FX(0.4), walk_speed));
+            fx ry = (left ? spread : -spread) + wiggle;
+            fx lift = FX(row == 0 || row == 3 ? 45 : 33.75);
+            fx rz = left ? -lift : lift;
+            int pz = 2 - row;
+            if (left)
+                mob_part(x, y, z, model_yaw, tex, b, -4, 15, pz, -15, -1, -1, 16, 2, 2, 18, 0, zero, ry, rz);
+            else
+                mob_part(x, y, z, model_yaw, tex, b, 4, 15, pz, -1, -1, -1, 16, 2, 2, 18, 0, zero, ry, rz);
+        }
+    } else { /* zombie, skeleton and pig zombie: articulated humanoid models */
+        int limb = e->type == E_SKELETON ? 2 : 4;
+        int o = limb / 2;
+        mob_part(x, y, z, model_yaw, tex, b, 0, 0, 0, -4, -8, -4, 8, 8, 8, 0, 0, zero, zero, zero);
+        mob_part(x, y, z, model_yaw, tex, b, 0, 0, 0, -4, 0, -2, 8, 12, 4, 16, 16, zero, zero, zero);
+        mob_part(x, y, z, model_yaw, tex, b, -5, 2, 0, limb == 4 ? -3 : -1, -2, -o,
+                 limb, 12, limb, 40, 16, FX(-90), zero, zero);
+        mob_part(x, y, z, model_yaw, tex, b, 5, 2, 0, -1, -2, -o,
+                 limb, 12, limb, 40, 16, FX(-90), zero, zero);
+        mob_part(x, y, z, model_yaw, tex, b, -2, 12, 0, -o, 0, -o, limb, 12, limb, 0, 16,
+                 swing, zero, zero);
+        mob_part(x, y, z, model_yaw, tex, b, 2, 12, 0, -o, 0, -o, limb, 12, limb, 0, 16,
+                 neg_swing, zero, zero);
     }
 }
 static void draw_item_ent(Ent* e) {

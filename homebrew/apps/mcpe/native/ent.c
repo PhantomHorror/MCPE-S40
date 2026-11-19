@@ -29,10 +29,15 @@ Ent* ent_spawn(int type, fx x, fx y, fx z) {
             e->vz = (RND() - FX(0.5)) / 5;
             e->timer = 10;
         }
-        if (type == E_PIG || type == E_COW || type == E_SHEEP) {
+        if (type == E_PIG) {
             e->bw = FX(0.9);
             e->bh = FX(0.9);
             e->hp = 10;
+        }
+        if (type == E_COW || type == E_SHEEP) {
+            e->bw = FX(0.9);
+            e->bh = FX(1.3);
+            e->hp = type == E_SHEEP ? 8 : 10;
         }
         if (type == E_CHICKEN) {
             e->bw = FX(0.3);
@@ -40,20 +45,18 @@ Ent* ent_spawn(int type, fx x, fx y, fx z) {
             e->hp = 4;
         }
         if (type == E_ZOMBIE || type == E_PIGZOMBIE) {
-            e->hp = 20;
+            e->hp = 12;
             e->bw = FX(0.6);
             e->bh = FX(1.8);
         }
-        if (type == E_SKELETON) {
-            e->hp = 20;
-        }
-        if (type == E_CREEPER) {
-            e->hp = 20;
-        }
+        if (type == E_SKELETON)
+            e->hp = 10;
+        if (type == E_CREEPER)
+            e->hp = 16;
         if (type == E_SPIDER) {
             e->bw = FX(1.4);
             e->bh = FX(0.9);
-            e->hp = 16;
+            e->hp = 8;
         }
         if (type == E_ARROW) {
             e->bw = e->bh = FX(0.5);
@@ -70,6 +73,7 @@ Ent* ent_spawn(int type, fx x, fx y, fx z) {
             e->bw = e->bh = FX(0.25);
         }
         e->yaw = RND() * 360;
+        e->oyaw = e->yaw;
         return e;
     }
     return 0;
@@ -203,6 +207,7 @@ void ent_move(Ent* e, fx dx, fx dy, fx dz) {
         }
     }
     e->onground = (ody != dy && ody < 0);
+    e->horizontal_collision = (odx != dx || odz != dz);
     e->x = (x0 + x1) / 2;
     e->y = y0;
     e->z = (z0 + z1) / 2;
@@ -232,16 +237,49 @@ int ent_free(Ent* e, fx dx, fx dy, fx dz) {
         if (x1 > p[0] && x0 < p[3] && y1 > p[1] && y0 < p[4] && z1 > p[2] && z0 < p[5])
             return 0;
     }
+    /* Entity.isFree also rejects liquid cells; this is required by the swim-up
+     * check, which tests whether the player can move clear of the water. */
+    for (int x = FXINT(x0); x <= FXINT(x1); x++)
+        for (int y = FXINT(y0); y <= FXINT(y1); y++)
+            for (int z = FXINT(z0); z <= FXINT(z1); z++) {
+                int id = wget(x, y, z);
+                if (iswater(id) || id == LAVA || id == STILLLAVA)
+                    return 0;
+            }
     return 1;
 }
 static int inwater(Ent* e) {
     fx hw = e->bw / 2;
-    int t = wget(FXINT(e->x), FXINT(e->y + FX(0.4)), FXINT(e->z));
-    return t == WATER || t == STILLWATER;
+    fx miny = e->y + FX(0.4), maxy = e->y + e->bh - FX(0.4);
+    int x0 = FXINT(e->x - hw), x1 = FXINT(e->x + hw);
+    int y0 = FXINT(miny), y1 = FXINT(maxy + FX(1));
+    int z0 = FXINT(e->z - hw), z1 = FXINT(e->z + hw);
+    for (int x = x0; x <= x1; x++)
+        for (int z = z0; z <= z1; z++)
+            for (int y = y0; y < y1; y++) {
+                int id = wget(x, y, z);
+                if (id != WATER && id != STILLWATER)
+                    continue;
+                int depth = wdata(x, y, z);
+                fx surface = FXI(y + 1) - FXI(depth < 8 ? depth + 1 : 0) / 9;
+                if (miny < FXI(y + 1) && maxy > surface)
+                    return 1;
+            }
+    return 0;
 }
 static int inlava(Ent* e) {
-    int t = wget(FXINT(e->x), FXINT(e->y + FX(0.4)), FXINT(e->z));
-    return t == LAVA || t == STILLLAVA;
+    fx hw = e->bw / 2;
+    int x0 = FXINT(e->x - hw + FX(0.1)), x1 = FXINT(e->x + hw - FX(0.1));
+    int y0 = FXINT(e->y + FX(0.4)), y1 = FXINT(e->y + e->bh - FX(0.4) + FX(1));
+    int z0 = FXINT(e->z - hw + FX(0.1)), z1 = FXINT(e->z + hw - FX(0.1));
+    for (int x = x0; x <= x1; x++)
+        for (int z = z0; z <= z1; z++)
+            for (int y = y0; y < y1; y++) {
+                int id = wget(x, y, z);
+                if (id == LAVA || id == STILLLAVA)
+                    return 1;
+            }
+    return 0;
 }
 
 void player_init(int creative) {
@@ -337,8 +375,13 @@ void ent_hurt(Ent* e, int dmg, Ent* src) {
         e->vz -= fmul(fdiv(dz, d), FX(0.4));
         e->vy = FX(0.4);
     }
-    if (e->type >= E_PIG && e->type <= E_CHICKEN)
-        e->timer = 60; /* flee */
+    if (e->type >= E_PIG && e->type <= E_CHICKEN) {
+        e->timer = 60;
+        e->target = 1; /* Animal.hurt starts fleeing */
+    } else if (e->type >= E_ZOMBIE && e->type <= E_PIGZOMBIE &&
+               (src == P || (src && src->type == E_ARROW && src->dir && src->target > 0))) {
+        e->target = 1; /* Monster.hurt retaliates against the local player */
+    }
     if (e->hp <= 0) {
         e->death = 1;
         /* loot */
@@ -381,32 +424,71 @@ void ent_hurt(Ent* e, int dmg, Ent* src) {
         e->removed = 1;
     }
 }
-/* simple steering AI */
+static int mob_can_see_player(const Ent* e) {
+    if (!P)
+        return 0;
+    fx x0 = e->x, y0 = e->y + fmul(e->bh, FX(0.85)), z0 = e->z;
+    fx dx = P->x - x0, dy = P->y + FX(1.62) - y0, dz = P->z - z0;
+    int steps = FXINT(flength(dx, dy, dz) * 4);
+    if (steps > 128)
+        steps = 128;
+    for (int i = 1; i < steps; i++) {
+        fx t = (fx)(((int64_t)i << 16) / steps);
+        int id = wget(FXINT(x0 + fmul(dx, t)), FXINT(y0 + fmul(dy, t)),
+                      FXINT(z0 + fmul(dz, t)));
+        if (id > 0 && T_solid[id])
+            return 0;
+    }
+    return 1;
+}
+
+/* Target steering follows MC's yaw convention: yaw 0 faces +Z, so its
+ * forward vector is (-sin(yaw), cos(yaw)). The previous code used a vector
+ * rotated 90 degrees from its own target heading, making hostiles circle the
+ * player while knockback carried them away. */
+static void mob_forward(Ent* e, fx speed) {
+    e->vx -= fmul(fsin(e->yaw), speed);
+    e->vz += fmul(fcos(e->yaw), speed);
+}
 static void mob_ai(Ent* e) {
-    int hostile = (e->type >= E_ZOMBIE && e->type <= E_PIGZOMBIE);
+    int hostile = e->type >= E_ZOMBIE && e->type <= E_PIGZOMBIE;
+    int passive = e->type >= E_PIG && e->type <= E_CHICKEN;
     fx dx = P->x - e->x, dz = P->z - e->z;
     fx dist = flength(dx, 0, dz);
     e->walkO = e->walk;
+    e->walkSpeedO = e->walkSpeed;
     if (e->hurt > 0)
         e->hurt--;
-    if (hostile && g_health > 0 && dist < FX(16) && !g_peaceful) {
+    if (e->attack_time > 0)
+        e->attack_time--;
+
+    int visible = hostile && g_health > 0 && !g_peaceful && dist < FX(16) && mob_can_see_player(e);
+    if (hostile && g_health > 0 && !g_peaceful) {
+        if (!e->target && dist < FX(16) && visible)
+            e->target = 1;
+        if (dist > FX(32))
+            e->target = 0;
+    } else if (hostile && (g_health <= 0 || g_peaceful))
+        e->target = 0;
+
+    if (hostile && e->target && g_health > 0 && !g_peaceful) {
         e->yaw = fatan2(dz, dx) - FX(90);
-        if (dist > FX(2)) {
-            e->vx += fmul(fsin(e->yaw + FX(90)), FX(0.02));
-            e->vz -= fmul(fcos(e->yaw + FX(90)), FX(0.02));
-        }
+        int hold = (e->type == E_SKELETON && dist < FX(10)) ||
+                   (e->type == E_CREEPER && dist < FX(3));
+        if (!hold && dist > FX(2))
+            mob_forward(e, FX(0.02));
+
         if (e->type == E_CREEPER) {
-            if (dist < FX(3)) {
-                e->fuse++;
-                if (e->fuse >= 30) {
+            if (visible && dist < FX(3)) {
+                if (++e->fuse >= 30) {
                     world_explode(e->x, e->y, e->z, FX(2.4), e - L.ents);
                     e->removed = 1;
                 }
             } else if (e->fuse > 0)
                 e->fuse--;
         } else if (e->type == E_SKELETON) {
-            if (dist < FX(10) && e->timer <= 0) {
-                e->timer = 60;
+            if (visible && dist < FX(10) && e->attack_time <= 0) {
+                e->attack_time = 60;
                 Ent* a = ent_spawn(E_ARROW, e->x, e->y + FX(1.4), e->z);
                 if (a) {
                     fx dy = P->y + FX(1) - a->y;
@@ -415,35 +497,38 @@ static void mob_ai(Ent* e) {
                     a->vy = fmul(fdiv(dy, d), FX(1.5)) + FX(0.1);
                     a->vz = fmul(fdiv(dz, d), FX(1.5));
                     a->dir = 1;
+                    a->target = -1; /* arrow shot by a hostile, not the local player */
+                    a->owner = (int)(e - L.ents) + 1;
                 }
             }
-        } else if (dist < FX(2) && e->timer <= 0) {
-            e->timer = 20;
-            player_hurt(e->type == E_PIGZOMBIE ? 5 : (e->type == E_ZOMBIE ? 4 : 3), e);
+        } else if (visible && dist < FX(2) && e->y < P->y + P->bh &&
+                   e->y + e->bh > P->y && e->attack_time <= 0) {
+            e->attack_time = e->type == E_PIGZOMBIE ? 40 : 20;
+            int damage = e->type == E_PIGZOMBIE ? 5 : (e->type == E_ZOMBIE ? 4 : 2);
+            player_hurt(damage, e);
         }
-    } else {
-        /* wander */
+    } else if (passive && e->target && e->timer > 0) {
+        /* Animal.hurt starts a timed flee; monsters do not share that path. */
+        e->timer--;
         if (e->timer > 0) {
+            e->yaw = fatan2(-dz, -dx) - FX(90);
+            mob_forward(e, FX(0.03));
+        } else
+            e->target = 0;
+    } else {
+        if (e->timer > 0)
             e->timer--;
-            if (e->type <= E_CHICKEN && e->timer > 0) { /* flee */
-                e->yaw = fatan2(-dz, -dx) - FX(90);
-                e->vx += fmul(fsin(e->yaw + FX(90)), FX(0.03));
-                e->vz -= fmul(fcos(e->yaw + FX(90)), FX(0.03));
-            }
-        } else if (RNDI(40) == 0) {
+        else if (RNDI(40) == 0) {
             e->yaw = RND() * 360;
             e->timer = 20 + RNDI(40);
         }
-        if (e->timer > 0 && e->type <= E_CHICKEN) {
-            e->vx += fmul(fsin(e->yaw + FX(90)), FX(0.01));
-            e->vz -= fmul(fcos(e->yaw + FX(90)), FX(0.01));
-        }
+        if (e->timer > 0)
+            mob_forward(e, passive ? FX(0.01) : FX(0.006));
     }
-    if (e->timer > 0 && hostile)
-        e->timer--;
-    /* jump on obstacle */
+
+    /* The original MC movement vector is also used for obstacle probing. */
     if (e->onground) {
-        fx nx = fmul(fsin(e->yaw + FX(90)), FX(0.4)), nz = -fmul(fcos(e->yaw + FX(90)), FX(0.4));
+        fx nx = -fmul(fsin(e->yaw), FX(0.4)), nz = fmul(fcos(e->yaw), FX(0.4));
         if (!ent_free(e, nx, 0, nz) && ent_free(e, nx, FX(1.1), nz))
             e->vy = FX(0.42);
     }
@@ -456,6 +541,7 @@ void ents_tick(void) {
         e->ox = e->x;
         e->oy = e->y;
         e->oz = e->z;
+        e->oyaw = e->yaw;
         e->age++;
         if (e->type == E_ITEM) {
             if (e->timer > 0)
@@ -495,7 +581,8 @@ void ents_tick(void) {
             } else { /* hit entities */
                 for (int j = 0; j < MAXE; j++) {
                     Ent* o = &L.ents[j];
-                    if (!o->type || o == e || o->removed)
+                    if (!o->type || o == e || o->removed ||
+                        (e->owner > 0 && j == e->owner - 1))
                         continue;
                     if (o->type == E_ITEM || o->type == E_ARROW)
                         continue;
@@ -571,7 +658,9 @@ void ents_tick(void) {
             }
             ent_move(e, e->vx, e->vy, e->vz);
             fx mx = e->x - e->ox, mz = e->z - e->oz;
-            e->walk += flength(mx, 0, mz);
+            fx speed = MIN(FX(1), flength(mx, 0, mz) * 4);
+            e->walkSpeed += fmul(speed - e->walkSpeed, FX(0.4));
+            e->walk += e->walkSpeed;
             /* despawn far */
             fx dx = e->x - P->x, dz = e->z - P->z;
             if (fsq(dx) + fsq(dz) > fsq(FXI(96)) && e->type >= E_ZOMBIE)
@@ -642,6 +731,8 @@ void player_tick(void) {
         invuln--;
     if (hurtT > 0)
         hurtT--;
+    if (g_flying)
+        g_sneak = 0; /* saved sneak state never turns into a flight slow-down */
     P->inwater = inwater(P);
     int lava = inlava(P);
     if (lava && !g_creative) {
@@ -671,7 +762,7 @@ void player_tick(void) {
     uint32_t h = g_input.held;
     fx fwd = (h & (1 << A_FWD) ? FX(1) : 0) - (h & (1 << A_BACK) ? FX(1) : 0);
     fx str = (h & (1 << A_RIGHT) ? FX(1) : 0) - (h & (1 << A_LEFT) ? FX(1) : 0);
-    if (g_sneak) {
+    if (g_sneak && !g_flying) {
         fwd = fmul(fwd, FX(0.3));
         str = fmul(str, FX(0.3));
     }
@@ -696,6 +787,10 @@ void player_tick(void) {
             uint32_t now = s40_uptime_ms();
             if (last_jump && now - last_jump < 300) {
                 g_flying = !g_flying;
+                if (g_flying) {
+                    P->vy = 0;
+                    g_sneak = 0;
+                }
             }
             last_jump = now;
         }
@@ -715,7 +810,7 @@ void player_tick(void) {
     /* accelerate */
     fx sy = fsin(P->yaw), cy = fcos(P->yaw);
     fx accel = g_flying ? FX(0.05) : (P->onground ? FX(0.1) : FX(0.02));
-    if (P->inwater)
+    if (P->inwater || lava)
         accel = FX(0.02);
     fx mx = fmul(str, cy) + fmul(fwd, sy), mz = fmul(fwd, cy) - fmul(str, sy);
     fx ml = flength(mx, 0, mz);
@@ -759,6 +854,15 @@ void player_tick(void) {
         P->vz = P->vz * 8 / 10;
         P->vy = P->vy * 8 / 10;
         P->vy -= FX(0.02);
+        if (P->horizontal_collision && ent_free(P, P->vx, P->vy + FX(0.6), P->vz))
+            P->vy = FX(0.3);
+    } else if (lava) {
+        P->vx = P->vx / 2;
+        P->vz = P->vz / 2;
+        P->vy = P->vy / 2;
+        P->vy -= FX(0.02);
+        if (P->horizontal_collision && ent_free(P, P->vx, P->vy + FX(0.6), P->vz))
+            P->vy = FX(0.3);
     } else {
         P->vy -= FX(0.08);
         P->vy = P->vy * 98 / 100;

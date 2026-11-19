@@ -44,6 +44,109 @@ static void pal_decode(const Pal* p, int s, uint8_t out[1024]) {
     for (int c = 0; c < 1024; c++)
         out[c] = section_value(r, c);
 }
+
+/* Keep a compact per-chunk index of emissive blocks. Relighting a changed
+ * block used to inspect all 31^3 positions in range on every call, even when
+ * there were no lamps nearby; the source index keeps that work proportional
+ * to nearby lights instead. */
+typedef struct {
+    uint32_t* pos;
+    int count, capacity;
+} LightSourceList;
+static LightSourceList light_sources[WS];
+static int light_sources_ready;
+static uint32_t light_pos(int x, int y, int z) {
+    return (uint32_t)x | ((uint32_t)z << 8) | ((uint32_t)y << 16);
+}
+static int light_chunk(int x, int z) { return (x >> 4) | ((z >> 4) << 4); }
+static void light_sources_clear(int release) {
+    for (int i = 0; i < WS; i++) {
+        light_sources[i].count = 0;
+        if (release) {
+            free(light_sources[i].pos);
+            light_sources[i].pos = NULL;
+            light_sources[i].capacity = 0;
+        }
+    }
+}
+static void light_source_add(int x, int y, int z) {
+    LightSourceList* list = &light_sources[light_chunk(x, z)];
+    uint32_t p = light_pos(x, y, z);
+    if (list->count == list->capacity) {
+        int capacity = list->capacity ? list->capacity * 2 : 16;
+        list->pos = xrealloc(list->pos, (size_t)capacity * sizeof(*list->pos));
+        list->capacity = capacity;
+    }
+    list->pos[list->count++] = p;
+}
+static void light_source_remove(int x, int y, int z) {
+    LightSourceList* list = &light_sources[light_chunk(x, z)];
+    uint32_t p = light_pos(x, y, z);
+    for (int i = 0; i < list->count; i++)
+        if (list->pos[i] == p) {
+            list->pos[i] = list->pos[--list->count];
+            return;
+        }
+}
+static void light_source_change(int x, int y, int z, int old, int id) {
+    if (old == id)
+        return;
+    if (T_lemit[old])
+        light_source_remove(x, y, z);
+    if (T_lemit[id])
+        light_source_add(x, y, z);
+}
+static void light_sources_rebuild(void) {
+    light_sources_clear(0);
+    for (int s = 0; s < NSEC; s++) {
+        SectionReader reader = section_reader(&L.blocks, s);
+        int has_emitter = 0;
+        if (!reader.bits) {
+            has_emitter = T_lemit[reader.fill] != 0;
+        } else if (reader.palette) {
+            int n = L.blocks.enc[s][1];
+            for (int i = 0; i < n; i++)
+                if (T_lemit[reader.palette[i]]) {
+                    has_emitter = 1;
+                    break;
+                }
+        } else {
+            for (int i = 0; i < 1024; i++)
+                if (T_lemit[L.blocks.enc[s][2 + i]]) {
+                    has_emitter = 1;
+                    break;
+                }
+        }
+        if (!has_emitter)
+            continue;
+        int cx = (s >> 5) & 15, cz = s >> 9, sy = s & 31;
+        for (int c = 0; c < 1024; c++) {
+            int id = section_value(reader, c);
+            if (!T_lemit[id])
+                continue;
+            int x = cx * 16 + (c >> 6), z = cz * 16 + ((c >> 2) & 15),
+                y = sy * 4 + (c & 3);
+            light_source_add(x, y, z);
+        }
+    }
+}
+static void light_sources_replace_section(int s, const uint8_t values[1024]) {
+    int cx = (s >> 5) & 15, cz = s >> 9, sy = s & 31;
+    LightSourceList* list = &light_sources[cx | (cz << 4)];
+    for (int i = 0; i < list->count;) {
+        if ((((list->pos[i] >> 16) & 127) >> 2) == sy)
+            list->pos[i] = list->pos[--list->count];
+        else
+            i++;
+    }
+    for (int c = 0; c < 1024; c++) {
+        if (!T_lemit[values[c]])
+            continue;
+        int x = cx * 16 + (c >> 6), z = cz * 16 + ((c >> 2) & 15),
+            y = sy * 4 + (c & 3);
+        light_source_add(x, y, z);
+    }
+}
 /* A one-block border makes each face neighbor a constant displacement.
  * Populate just the six border faces; meshing never queries the corners. */
 void world_mesh_cells(int s, MeshCells* cells) {
@@ -73,7 +176,7 @@ void world_mesh_cells(int s, MeshCells* cells) {
         }
     }
 }
-void world_set_section(Pal* p, int s, const uint8_t vals[1024]) {
+static void pal_store_section(Pal* p, int s, const uint8_t vals[1024]) {
     int pal[256], n = 0, slot[256];
     for (int i = 0; i < 256; i++)
         slot[i] = -1;
@@ -114,6 +217,11 @@ void world_set_section(Pal* p, int s, const uint8_t vals[1024]) {
     }
     p->enc[s] = e;
 }
+void world_set_section(Pal* p, int s, const uint8_t vals[1024]) {
+    if (p == &L.blocks && light_sources_ready)
+        light_sources_replace_section(s, vals);
+    pal_store_section(p, s, vals);
+}
 static void pal_set(Pal* p, int x, int y, int z, int v) {
     int s = sec_of(x, y, z), cell = cell_of(x, y, z);
     uint8_t* encoded = p->enc[s];
@@ -144,9 +252,13 @@ static void pal_set(Pal* p, int x, int y, int z, int v) {
     uint8_t values[1024];
     pal_decode(p, s, values);
     values[cell] = v;
-    world_set_section(p, s, values);
+    /* Raw block changes update the emitter index once in wset_raw. Avoid the
+     * bulk-section replacement path here, which would rescan 1024 cells. */
+    pal_store_section(p, s, values);
 }
 void world_reset(void) {
+    light_sources_clear(1);
+    light_sources_ready = 0;
     Pal* layers[] = {&L.blocks, &L.data, &L.sky, &L.blk};
     for (int i = 0; i < 4; i++)
         for (int s = 0; s < NSEC; s++)
@@ -234,7 +346,10 @@ static int calc_height(int x, int z) {
 void wset_raw(int x, int y, int z, int id, int data) {
     if ((x & ~255) || (z & ~255) || (y & ~127))
         return;
+    int old = light_sources_ready ? wget(x, y, z) : id;
     pal_set(&L.blocks, x, y, z, id);
+    if (light_sources_ready)
+        light_source_change(x, y, z, old, id);
     pal_set(&L.data, x, y, z, data);
     L.dirty[(x >> 4) | ((z >> 4) << 4)] = 1;
     mark_mesh(x, y, z);
@@ -386,23 +501,50 @@ void world_relight_at(int x, int y, int z) {
         lpush(x, y, z);
         propagate(&L.blk, 0);
     }
-    /* reseed nearby emitters whose light was removed */
-    for (int dx = -15; dx <= 15; dx++)
-        for (int dz = -15; dz <= 15; dz++)
-            for (int dy = -15; dy <= 15; dy++) {
-                int xx = x + dx, yy = y + dy, zz = z + dz;
-                if ((xx & ~255) || (zz & ~255) || (yy & ~127))
-                    continue;
-                int e = T_lemit[wget(xx, yy, zz)];
-                if (e > 0 && pal_get(&L.blk, xx, yy, zz) < e) {
-                    setlight(&L.blk, xx, yy, zz, e);
-                    lpush(xx, yy, zz);
+    /* Reseed any nearby emitter whose light was cleared by remove_light.
+     * Before the index this examined all 29,791 cells for every change. Keep
+     * the exhaustive path only until the first full world relight (e.g. while
+     * tests or world construction are setting up a new level). */
+    if (!light_sources_ready) {
+        for (int dx = -15; dx <= 15; dx++)
+            for (int dz = -15; dz <= 15; dz++)
+                for (int dy = -15; dy <= 15; dy++) {
+                    int xx = x + dx, yy = y + dy, zz = z + dz;
+                    if ((xx & ~255) || (zz & ~255) || (yy & ~127))
+                        continue;
+                    int e = T_lemit[wget(xx, yy, zz)];
+                    if (e > 0 && pal_get(&L.blk, xx, yy, zz) < e) {
+                        setlight(&L.blk, xx, yy, zz, e);
+                        lpush(xx, yy, zz);
+                    }
+                }
+    } else {
+        int cx0 = MAX(0, x - 15) >> 4, cx1 = MIN(WS - 1, x + 15) >> 4;
+        int cz0 = MAX(0, z - 15) >> 4, cz1 = MIN(WS - 1, z + 15) >> 4;
+        for (int cz = cz0; cz <= cz1; cz++)
+            for (int cx = cx0; cx <= cx1; cx++) {
+                LightSourceList* list = &light_sources[cx | (cz << 4)];
+                for (int i = 0; i < list->count; i++) {
+                    uint32_t p = list->pos[i];
+                    int xx = p & 255, zz = (p >> 8) & 255, yy = (p >> 16) & 127;
+                    if (xx < x - 15 || xx > x + 15 || yy < y - 15 || yy > y + 15 ||
+                        zz < z - 15 || zz > z + 15)
+                        continue;
+                    int e = T_lemit[wget(xx, yy, zz)];
+                    if (e > 0 && pal_get(&L.blk, xx, yy, zz) < e) {
+                        setlight(&L.blk, xx, yy, zz, e);
+                        lpush(xx, yy, zz);
+                    }
                 }
             }
+    }
     propagate(&L.blk, 0);
     mark_mesh(x, y, z);
 }
 void world_relight_all(void) {
+    light_sources_ready = 0;
+    light_sources_rebuild();
+    light_sources_ready = 1;
     memset(L.height, 0, sizeof(L.height));
     for (int s = 0; s < NSEC; s++) {
         free(L.sky.enc[s]);

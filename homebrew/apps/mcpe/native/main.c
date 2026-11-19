@@ -140,7 +140,8 @@ static void handle_game_keys(void) {
         return;
     }
     if (pr & (1u << A_CRAFT)) {
-        ui_open(SCR_CRAFT);
+        if (!g_creative)
+            ui_open(SCR_CRAFT);
         return;
     }
     if (pr & (1u << A_PREV)) {
@@ -149,7 +150,9 @@ static void handle_game_keys(void) {
     if (pr & (1u << A_NEXT)) {
         hotsel = (hotsel + 1) % (HOT_N - 1);
     }
-    if (pr & (1u << A_SNEAK)) {
+    /* MCPE ignores the sneak toggle while creative flight is active; the held
+     * key is still consumed by player_tick as the descend control. */
+    if ((pr & (1u << A_SNEAK)) && !g_flying) {
         g_sneak = !g_sneak;
     }
     if (pr & (1u << A_USE)) {
