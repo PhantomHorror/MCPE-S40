@@ -133,6 +133,30 @@ static void draw_icon(int x, int y, int id, int aux, int mode) {
     if (mode == 1)
         rect_a(x, y, 16, 16, 0x0000, 120);
 }
+static void draw_stack_count(int x, int y, int count) {
+    if (count <= 1)
+        return;
+    char b[8];
+    snprintf(b, sizeof(b), "%d", count);
+    text(x + 12 - textw(b), y + 3, b, 0xFFFF);
+}
+static int inventory_item_count(void) {
+    return g_creative ? creative_item_count() : INV_N;
+}
+static void keep_inventory_selection_visible(void) {
+    if (!g_creative)
+        return;
+    enum { CELL_H = 13, VISIBLE_ROWS = 9 };
+    int rows = (creative_item_count() + 8) / 9;
+    int first = scroll / CELL_H;
+    int selected_row = invsel / 9;
+    if (selected_row < first)
+        first = selected_row;
+    else if (selected_row >= first + VISIBLE_ROWS)
+        first = selected_row - VISIBLE_ROWS + 1;
+    first = iclamp(first, 0, MAX(0, rows - VISIBLE_ROWS));
+    scroll = first * CELL_H;
+}
 void hud_render(void) {
     /* hotbar */
     int hw = HOT_N * 16 + 2, hx = (UI_W - hw) / 2, hy = UI_H - 18;
@@ -324,27 +348,54 @@ void ui_render(void) {
         }
         case SCR_INV: {
             rect_a(0, 0, UI_W, UI_H, rgb565(40, 40, 40), 220);
-            textc(UI_W / 2, 2, "Inventory", 0xFFFF);
-            for (int i = 0; i < INV_N; i++) {
-                int x = grid_left + 4 + (i % 9) * 13, y = 14 + (i / 9) * 13;
-                rect(x, y, 12, 12, rgb565(80, 80, 80));
-                if (inv[i].id)
-                    draw_icon(x - 2, y - 2, inv[i].id, inv[i].aux, 0);
-                if (i == invsel)
-                    rect(x, y, 12, 1, 0xFFFF), rect(x, y + 11, 12, 1, 0xFFFF),
-                            rect(x, y, 1, 12, 0xFFFF), rect(x + 11, y, 1, 12, 0xFFFF);
+            if (g_creative) {
+                enum { CELL_H = 13, VISIBLE_ROWS = 9 };
+                int first_row = scroll / CELL_H;
+                textc(UI_W / 2, 2, "Select blocks", 0xFFFF);
+                for (int i = 0; i < creative_item_count(); i++) {
+                    int row = i / 9;
+                    int y = 14 + (row - first_row) * CELL_H;
+                    if (row < first_row || row >= first_row + VISIBLE_ROWS)
+                        continue;
+                    int x = grid_left + 4 + (i % 9) * 13;
+                    int id, aux;
+                    creative_item_at(i, &id, &aux);
+                    rect(x, y, 12, 12, rgb565(80, 80, 80));
+                    draw_icon(x - 2, y - 2, id, aux, 0);
+                    if (i == invsel)
+                        rect(x, y, 12, 1, 0xFFFF), rect(x, y + 11, 12, 1, 0xFFFF),
+                                rect(x, y, 1, 12, 0xFFFF), rect(x + 11, y, 1, 12, 0xFFFF);
+                }
+                int id, aux;
+                if (creative_item_at(invsel, &id, &aux))
+                    textc(UI_W / 2, 137, item_name(id, aux), 0xFFFF);
+                textc(UI_W / 2, 150, qwerty() ? "Enter: hotbar  soft: back" : "5: hotbar  soft: back",
+                      0xBDF7);
+            } else {
+                textc(UI_W / 2, 2, "Inventory", 0xFFFF);
+                for (int i = 0; i < INV_N; i++) {
+                    int x = grid_left + 4 + (i % 9) * 13, y = 14 + (i / 9) * 13;
+                    rect(x, y, 12, 12, rgb565(80, 80, 80));
+                    if (inv[i].id) {
+                        draw_icon(x - 2, y - 2, inv[i].id, inv[i].aux, 0);
+                        draw_stack_count(x, y, inv[i].count);
+                    }
+                    if (i == invsel)
+                        rect(x, y, 12, 1, 0xFFFF), rect(x, y + 11, 12, 1, 0xFFFF),
+                                rect(x, y, 1, 12, 0xFFFF), rect(x + 11, y, 1, 12, 0xFFFF);
+                }
+                /* armor row */
+                text(grid_left + 4, 70, "Armor:", 0xFFFF);
+                for (int i = 0; i < 4; i++) {
+                    int x = grid_left + 40 + i * 14;
+                    rect(x, 68, 12, 12, rgb565(80, 80, 80));
+                    if (g_armor[i])
+                        draw_icon(x - 2, 66, g_armor[i], g_armordmg[i], 0);
+                }
+                textc(UI_W / 2, 86, qwerty() ? "Enter hotbar  C craft" : "5 hotbar  # craft", 0xBDF7);
+                if (invsel < INV_N && inv[invsel].id)
+                    textc(UI_W / 2, 96, item_name(inv[invsel].id, inv[invsel].aux), 0xFFFF);
             }
-            /* armor row */
-            text(grid_left + 4, 70, "Armor:", 0xFFFF);
-            for (int i = 0; i < 4; i++) {
-                int x = grid_left + 40 + i * 14;
-                rect(x, 68, 12, 12, rgb565(80, 80, 80));
-                if (g_armor[i])
-                    draw_icon(x - 2, 66, g_armor[i], g_armordmg[i], 0);
-            }
-            textc(UI_W / 2, 86, qwerty() ? "Enter hotbar  C craft" : "5 hotbar  # craft", 0xBDF7);
-            if (invsel < INV_N && inv[invsel].id)
-                textc(UI_W / 2, 96, item_name(inv[invsel].id, inv[invsel].aux), 0xFFFF);
             break;
         }
         case SCR_CRAFT: {
@@ -706,17 +757,22 @@ void ui_key(int key, int event_type) {
                 }
             }
             break;
-        case SCR_INV:
+        case SCR_INV: {
+            int count = inventory_item_count();
             if (act == A_BACK)
                 invsel = MAX(0, invsel - 9);
             if (act == A_FWD)
-                invsel = MIN(INV_N - 1, invsel + 9);
+                invsel = MIN(count - 1, invsel + 9);
             if (act == A_LEFT)
                 invsel = MAX(0, invsel - 1);
             if (act == A_RIGHT)
-                invsel = MIN(INV_N - 1, invsel + 1);
-            if (act == A_USE) { /* move to hotbar */
-                if (inv[invsel].id) {
+                invsel = MIN(count - 1, invsel + 1);
+            if (act == A_USE) {
+                if (g_creative) {
+                    int id, aux;
+                    if (creative_item_at(invsel, &id, &aux))
+                        inv_select_creative(id, aux);
+                } else if (inv[invsel].id) { /* move to hotbar */
                     if (item_isarmor(inv[invsel].id)) {
                         int s = item_armorslot(inv[invsel].id);
                         int old = g_armor[s], od = g_armordmg[s];
@@ -730,11 +786,14 @@ void ui_key(int key, int event_type) {
                     }
                 }
             }
-            if (act == A_CRAFT)
+            if (act == A_CRAFT && !g_creative)
                 ui_open(SCR_CRAFT);
+            if (g_creative)
+                keep_inventory_selection_visible();
             if (back)
                 ui_open(SCR_NONE);
             break;
+        }
         case SCR_CRAFT:
             if (act == A_BACK)
                 craftsel = MAX(0, craftsel - 1);

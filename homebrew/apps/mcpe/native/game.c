@@ -34,16 +34,81 @@ void hud_msgs(void) {
         }
 }
 
+/* InventoryScreen.CREATIVE from MCPE 0.6.1: each pair is an item id and
+ * metadata value. Keep the source order because it is the catalog order shown
+ * to the player, not a generated range (many entries are metadata variants). */
+static const uint16_t creative_catalog[][2] = {
+        {COBBLE, 0}, {STONEBRICK, 0}, {STONEBRICK, 1}, {STONEBRICK, 2}, {MOSSY, 0},
+        {PLANK, 0}, {BRICK, 0}, {STONE, 0}, {DIRT, 0}, {GRASS, 0}, {CLAY, 0},
+        {SANDSTONE, 0}, {SANDSTONE, 1}, {SANDSTONE, 2}, {SAND, 0}, {GRAVEL, 0},
+        {LOG, 0}, {LOG, 1}, {LOG, 2}, {NETHERBRICK, 0}, {NETHERRACK, 0},
+        {STONESTAIR, 0}, {WOODSTAIR, 0}, {BRICKSTAIR, 0}, {SANDSTAIR, 0},
+        {STONEBRICKSTAIR, 0}, {NETHERSTAIR, 0}, {QUARTZSTAIR, 0},
+        {SLAB, 0}, {SLAB, 3}, {SLAB, 2}, {SLAB, 4}, {SLAB, 1}, {SLAB, 5},
+        {QUARTZ, 0}, {QUARTZ, 2}, {QUARTZ, 1},
+        {COALORE, 0}, {IRONORE, 0}, {GOLDORE, 0}, {DIAMONDORE, 0}, {LAPISORE, 0},
+        {REDSTONEORE, 0}, {GOLDBLK, 0}, {IRONBLK, 0}, {DIAMONDBLK, 0},
+        {LAPISBLK, 0}, {OBSIDIAN, 0}, {SNOW, 0}, {GLASS, 0}, {GLOWSTONE, 0},
+        {NETHERREACTOR, 0},
+        {WOOL, 0}, {WOOL, 7}, {WOOL, 6}, {WOOL, 5}, {WOOL, 4}, {WOOL, 3}, {WOOL, 2},
+        {WOOL, 1}, {WOOL, 15}, {WOOL, 14}, {WOOL, 13}, {WOOL, 12}, {WOOL, 11},
+        {WOOL, 10}, {WOOL, 9}, {WOOL, 8},
+        {LADDER, 0}, {TORCH, 0}, {GLASSPANE, 0}, {324, 0}, {TRAPDOOR, 0},
+        {FENCE, 0}, {FENCEGATE, 0}, {355, 0}, {BOOKSHELF, 0}, {321, 0},
+        {WORKBENCH, 0}, {STONECUTTER, 0}, {CHEST, 0}, {FURNACE, 0}, {TNT, 0},
+        {FLOWER, 0}, {ROSE, 0}, {BROWNMUSH, 0}, {REDMUSH, 0}, {CACTUS, 0},
+        {MELON, 0}, {338, 0}, {SAPLING, 0}, {SAPLING, 1}, {SAPLING, 2},
+        {LEAVES, 0}, {LEAVES, 1}, {LEAVES, 2},
+        {295, 0}, {362, 0}, {351, 15}, {292, 0}, {267, 0}, {261, 0}, {323, 0},
+};
+
+int creative_item_count(void) {
+    return (int)(sizeof(creative_catalog) / sizeof(creative_catalog[0]));
+}
+int creative_item_at(int index, int* id, int* aux) {
+    if (index < 0 || index >= creative_item_count())
+        return 0;
+    if (id)
+        *id = creative_catalog[index][0];
+    if (aux)
+        *aux = creative_catalog[index][1];
+    return 1;
+}
+void inv_select_creative(int id, int aux) {
+    if (!g_creative || id <= 0 || id >= ITEM_N)
+        return;
+    Slot hot[HOT_N - 1];
+    int at = HOT_N - 1;
+    for (int i = 0; i < HOT_N - 1; i++) {
+        if (hotlink[i] < 0 || hotlink[i] >= INV_N)
+            hotlink[i] = i;
+        hot[i] = inv[hotlink[i]];
+        if (hot[i].id == id && hot[i].aux == aux)
+            at = i;
+    }
+    if (at == 0) {
+        hotsel = 0;
+        return;
+    }
+    if (at == HOT_N - 1)
+        at = HOT_N - 2;
+    for (int i = at; i > 0; i--)
+        hot[i] = hot[i - 1];
+    hot[0] = (Slot){id, 1, aux};
+    for (int i = 0; i < HOT_N - 1; i++)
+        inv[hotlink[i]] = hot[i];
+    hotsel = 0;
+}
 void inv_init(int creative) {
     memset(inv, 0, sizeof(inv));
     for (int i = 0; i < HOT_N; i++)
         hotlink[i] = -1;
     hotsel = 0;
-    if (creative) { /* default creative hotbar */
-        static const int def[] = {STONE, COBBLE, PLANK, LOG, GLASS, TORCH};
-        for (int i = 0; i < 6; i++) {
+    if (creative) { /* default creative hotbar from 0.6.1, limited to the 6 visible S40 slots */
+        static const int def[] = {STONE, COBBLE, BRICK, TORCH, DIRT, PLANK};
+        for (int i = 0; i < HOT_N - 1; i++) {
             inv[i].id = def[i];
-            inv[i].count = 64;
+            inv[i].count = 1;
             hotlink[i] = i;
         }
     }

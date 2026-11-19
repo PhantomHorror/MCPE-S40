@@ -289,10 +289,11 @@ void tiles_init(void) {
     INAMES[282] = "Mushroom Stew";
     static const int misc[] = {261, 262, 263, 264, 265, 266, 280, 281, 287, 288, 289,
                                295, 296, 318, 334, 336, 337, 338, 339, 340, 341, 348,
-                               351, 352, 353, 359, 332, 344, 321, 323, 324, 330, 355};
+                               351, 352, 353, 359, 332, 344, 321, 323, 324, 330, 355, 362};
     static const int mi[] = {21, 37, 7,  55,          23, 39, 53, 71, 8,  24, 40,
                              9,  25, 6,  103,         22, 57, 27, 58, 59, 30, 73,
-                             78, 28, 13, 13 + 16 * 5, 14, 12, 26, 42, 43, 44, 13 + 16 * 2};
+                             78, 28, 13, 13 + 16 * 5, 14, 12, 26, 42, 43, 44, 13 + 16 * 2,
+                             14 + 16 * 3};
     for (unsigned i = 0; i < sizeof(misc) / sizeof(int); i++) {
         int id = misc[i];
         I_exists[id] = 1;
@@ -343,6 +344,8 @@ void tiles_init(void) {
     I_stack[330] = 1;
     INAMES[355] = "Bed";
     I_stack[355] = 1;
+    INAMES[362] = "Melon Seeds";
+    I_place[362] = MELONSTEM;
     INAMES[321] = "Painting";
     /* armor 298..317 */
     static const int adef[5][4] = {

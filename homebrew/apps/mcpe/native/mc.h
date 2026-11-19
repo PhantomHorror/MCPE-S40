@@ -276,13 +276,13 @@ enum {
 typedef struct {
     uint8_t type;
     fx x, y, z, vx, vy, vz, yaw, pitch;
-    fx ox, oy, oz;
-    int hp, age, timer, fuse, aux;
+    fx ox, oy, oz, oyaw;
+    int hp, age, timer, fuse, aux, attack_time;
     int item, count;
-    uint8_t onground, inwater, removed, dir;
-    fx walk, walkO;
+    uint8_t onground, inwater, removed, dir, horizontal_collision;
+    fx walk, walkO, walkSpeed, walkSpeedO;
     int hurt, death;
-    int target;
+    int target, owner;
     fx bw, bh;
 } Ent;
 #define MAXE 96
@@ -365,6 +365,9 @@ extern int hotsel;
 extern Slot craft_out;
 void inv_init(int creative);
 int inv_add(int id, int n, int aux);
+int creative_item_count(void);
+int creative_item_at(int index, int* id, int* aux);
+void inv_select_creative(int id, int aux);
 void inv_use_sel(void);
 void inv_damage_sel(int n);
 int sel_id(void), sel_aux(void), sel_count(void);
