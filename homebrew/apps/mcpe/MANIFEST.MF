@@ -1,0 +1,8 @@
+Manifest-Version: 1.0
+MIDlet-Name: Minecraft S40
+MIDlet-Version: 0.6.10
+MIDlet-Vendor: Homebrew
+MIDlet-1: Minecraft S40,,McpeLauncher
+MicroEdition-Configuration: CLDC-1.1
+MicroEdition-Profile: MIDP-2.0
+S40-Native-Chunk-Bytes: 32768
